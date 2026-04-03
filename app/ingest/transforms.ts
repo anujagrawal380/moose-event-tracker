@@ -1,71 +1,59 @@
-import { FooPipeline, BarPipeline, Foo, Bar } from "./models";
-import { DeadLetterQueue, MooseCache } from "@514labs/moose-lib";
+import {
+  RawPageViewPipeline,
+  PageViewPipeline,
+  RawPageView,
+  PageView,
+} from "./models";
 
-// Transform Foo events to Bar events
-FooPipeline.stream!.addTransform(
-  BarPipeline.stream!,
-  async (foo: Foo): Promise<Bar> => {
-    /**
-     * Transform Foo events to Bar events with error handling and caching.
-     *
-     * Normal flow:
-     * 1. Check cache for previously processed events
-     * 2. Transform Foo to Bar
-     * 3. Cache the result
-     * 4. Return transformed Bar event
-     *
-     * Alternate flow (DLQ):
-     * - If errors occur during transformation, the event is sent to DLQ
-     * - This enables separate error handling, monitoring, and retry strategies
-     */
+function parseDeviceType(userAgent: string): string {
+  const ua = userAgent.toLowerCase();
+  if (/mobile|android|iphone|ipod/.test(ua)) return "mobile";
+  if (/tablet|ipad/.test(ua)) return "tablet";
+  return "desktop";
+}
 
-    // Initialize cache
-    const cache = await MooseCache.get();
-    const cacheKey = `processed:${foo.primaryKey}`;
+function parseBrowser(userAgent: string): string {
+  const ua = userAgent.toLowerCase();
+  if (ua.includes("firefox")) return "Firefox";
+  if (ua.includes("edg")) return "Edge";
+  if (ua.includes("chrome")) return "Chrome";
+  if (ua.includes("safari")) return "Safari";
+  return "Other";
+}
 
-    // Check if we have processed this event before
-    const cached = await cache.get<Bar>(cacheKey);
-    if (cached) {
-      console.log(`Using cached result for ${foo.primaryKey}`);
-      return cached;
-    }
+function parseUrl(url: string): { path: string; domain: string } {
+  try {
+    const parsed = new URL(url);
+    return { path: parsed.pathname, domain: parsed.hostname };
+  } catch {
+    return { path: "/", domain: "unknown" };
+  }
+}
 
-    if (foo.timestamp === 1728000000.0) {
-      // magic value to test the dead letter queue
-      throw new Error("blah");
-    }
+// Transform raw page views into enriched page views
+RawPageViewPipeline.stream!.addTransform(
+  PageViewPipeline.stream!,
+  async (raw: RawPageView): Promise<PageView> => {
+    const { path, domain } = parseUrl(raw.url);
+    const ua = raw.userAgent ?? "";
 
-    const result: Bar = {
-      primaryKey: foo.primaryKey,
-      utcTimestamp: new Date(foo.timestamp * 1000),
-      hasText: foo.optionalText !== undefined,
-      textLength: foo.optionalText?.length ?? 0,
+    return {
+      eventId: raw.eventId,
+      viewedAt: new Date(raw.timestamp * 1000),
+      url: raw.url,
+      path,
+      domain,
+      referrer: raw.referrer ?? "direct",
+      sessionId: raw.sessionId,
+      userId: raw.userId ?? "anonymous",
+      deviceType: parseDeviceType(ua),
+      browser: parseBrowser(ua),
     };
-
-    // Cache the result (1 hour retention)
-    await cache.set(cacheKey, result, 3600);
-
-    return result;
   },
-  {
-    deadLetterQueue: FooPipeline.deadLetterQueue,
-  },
+  { deadLetterQueue: RawPageViewPipeline.deadLetterQueue },
 );
 
-// Add a streaming consumer to print Foo events
-const printFooEvent = (foo: Foo): void => {
-  console.log("Received Foo event:");
-  console.log(`  Primary Key: ${foo.primaryKey}`);
-  console.log(`  Timestamp: ${new Date(foo.timestamp * 1000)}`);
-  console.log(`  Optional Text: ${foo.optionalText ?? "None"}`);
-  console.log("---");
-};
-
-FooPipeline.stream!.addConsumer(printFooEvent);
-
-// DLQ consumer for handling failed events (alternate flow)
-FooPipeline.deadLetterQueue!.addConsumer((deadLetter) => {
-  console.log(deadLetter);
-  const foo: Foo = deadLetter.asTyped();
-  console.log(foo);
+// Log incoming events in dev
+RawPageViewPipeline.stream!.addConsumer((raw: RawPageView) => {
+  console.log(`[PageView] ${raw.url} from session ${raw.sessionId}`);
 });

@@ -1,35 +1,41 @@
-import { Task, Workflow, OlapTable, Key } from "@514labs/moose-lib";
-import { Foo } from "../ingest/models";
+import { Task, Workflow } from "@514labs/moose-lib";
+import { RawPageView } from "../ingest/models";
 import { faker } from "@faker-js/faker";
 
-// Data model for OLAP Table
-interface FooWorkflow {
-  id: Key<string>;
-  success: boolean;
-  message: string;
+const SAMPLE_PAGES = [
+  "https://example.com/",
+  "https://example.com/about",
+  "https://example.com/pricing",
+  "https://example.com/blog/intro-to-analytics",
+  "https://example.com/blog/getting-started",
+  "https://example.com/docs/quickstart",
+  "https://example.com/docs/api-reference",
+  "https://example.com/contact",
+];
+
+const SAMPLE_REFERRERS = [
+  "https://google.com",
+  "https://twitter.com",
+  "https://github.com",
+  "https://news.ycombinator.com",
+  "",
+];
+
+const SAMPLE_USER_AGENTS = [
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120.0",
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Safari/604.1",
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:121.0) Gecko/20100101 Firefox/121.0",
+  "Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Safari/604.1",
+  "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120.0 Mobile",
+];
+
+function randomItem<T>(arr: T[]): T {
+  return arr[Math.floor(Math.random() * arr.length)];
 }
 
-// Create OLAP Table
-const workflowTable = new OlapTable<FooWorkflow>("FooWorkflow");
-
-// onComplete task that runs after ingest finishes
-// Demonstrates how to schedule follow-up actions when a workflow task completes
 const notifyComplete = new Task<number, void>("notifyComplete", {
   run: async ({ input }) => {
-    console.log(
-      `✅ Workflow completed! Successfully ingested ${input} records`,
-    );
-
-    // This is where you can trigger any post-completion actions:
-    // - Send a webhook notification to an external service
-    // - Post an event to trigger another workflow
-    // - Update a status dashboard
-    // - Send alerts or notifications
-    // - Example:
-    //   await fetch("https://your-webhook-endpoint.com/workflow-complete", {
-    //     method: "POST",
-    //     body: JSON.stringify({ recordsIngested: input, timestamp: Date.now() })
-    //   });
+    console.log(`Done! Ingested ${input} page view events.`);
   },
   retries: 2,
   timeout: "10s",
@@ -37,62 +43,55 @@ const notifyComplete = new Task<number, void>("notifyComplete", {
 
 export const ingest = new Task<null, number>("ingest", {
   run: async () => {
-    let recordCount = 0;
-    for (let i = 0; i < 1000; i++) {
-      const foo: Foo = {
-        primaryKey: faker.string.uuid(),
-        timestamp: Math.floor(
-          faker.date.recent({ days: 365 }).getTime() / 1000,
-        ), // Convert milliseconds to seconds
-        optionalText: Math.random() < 0.5 ? faker.lorem.text() : undefined,
-      };
+    let count = 0;
+    const totalEvents = 500;
 
-      try {
-        const response = await fetch("http://localhost:4000/ingest/Foo", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify(foo),
-        });
+    for (let i = 0; i < totalEvents; i++) {
+      const sessionId = faker.string.uuid();
+      // Each session has 1-5 page views
+      const pagesInSession = Math.floor(Math.random() * 5) + 1;
 
-        if (!response.ok) {
-          console.log(
-            `Failed to ingest record ${i}: ${response.status} ${response.statusText}`,
-          );
-          // Insert ingestion result into OLAP table
-          workflowTable.insert([
-            { id: "1", success: false, message: response.statusText },
-          ]);
-        } else {
-          recordCount++;
+      for (let j = 0; j < pagesInSession; j++) {
+        const event: RawPageView = {
+          eventId: faker.string.uuid(),
+          timestamp: Math.floor(
+            faker.date.recent({ days: 30 }).getTime() / 1000,
+          ),
+          url: randomItem(SAMPLE_PAGES),
+          userAgent: randomItem(SAMPLE_USER_AGENTS),
+          referrer: j === 0 ? randomItem(SAMPLE_REFERRERS) : "", // only first page has referrer
+          sessionId,
+          userId: Math.random() < 0.6 ? faker.string.uuid() : undefined,
+        };
+
+        try {
+          const res = await fetch("http://localhost:4000/ingest/RawPageView", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(event),
+          });
+
+          if (res.ok) count++;
+          else console.log(`Failed event ${i}: ${res.status}`);
+        } catch (err) {
+          console.log(`Error: ${err}`);
         }
-      } catch (error) {
-        console.log(`Error ingesting record ${i}: ${error}`);
-        workflowTable.insert([
-          { id: "1", success: false, message: error.message },
-        ]);
       }
 
-      // Add a small delay to avoid overwhelming the server
       if (i % 100 === 0) {
-        console.log(`Ingested ${i} records...`);
-        workflowTable.insert([
-          { id: "1", success: true, message: `Ingested ${i} records` },
-        ]);
-        await new Promise((resolve) => setTimeout(resolve, 100));
+        console.log(`Generated ${i}/${totalEvents} sessions...`);
+        await new Promise((r) => setTimeout(r, 50));
       }
     }
-    return recordCount;
+    return count;
   },
   onComplete: [notifyComplete],
   retries: 3,
-  timeout: "30s",
+  timeout: "60s",
 });
 
 export const workflow = new Workflow("generator", {
   startingTask: ingest,
   retries: 3,
-  timeout: "30s",
-  // schedule: "@every 5s",
+  timeout: "60s",
 });

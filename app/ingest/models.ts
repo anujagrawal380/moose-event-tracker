@@ -7,46 +7,58 @@ import {
 } from "@514labs/moose-lib";
 
 /**
- * Data Pipeline: Raw Record (Foo) → Processed Record (Bar)
- * Raw (Foo) → HTTP → Raw Stream → Transform → Derived (Bar) → Processed Stream → DB Table
+ * Web Analytics Event Tracker
+ *
+ * Pipeline: RawPageView → Stream → Transform → PageView → ClickHouse
+ *
+ * Tracks page views with enriched metadata (device type, path extraction).
  */
 
-/** =======Data Models========= */
-
-/** Raw data ingested via API */
-export interface Foo {
-  primaryKey: Key<string>; // Unique ID
-  timestamp: number; // Unix timestamp
-  optionalText?: string; // Text to analyze
+/** Raw page view event ingested via API */
+export interface RawPageView {
+  eventId: Key<string>;
+  timestamp: number; // Unix timestamp (seconds)
+  url: string;
+  userAgent?: string;
+  referrer?: string;
+  sessionId: string;
+  userId?: string;
 }
 
-/** Analyzed text metrics derived from Foo */
-export interface Bar {
-  primaryKey: Key<string>; // From Foo.primaryKey
-  utcTimestamp: DateTime; // From Foo.timestamp
-  hasText: boolean; // From Foo.optionalText?
-  textLength: number; // From Foo.optionalText.length
+/** Enriched page view stored in ClickHouse */
+export interface PageView {
+  eventId: Key<string>;
+  viewedAt: DateTime;
+  url: string;
+  path: string; // extracted from URL
+  domain: string; // extracted from URL
+  referrer: string;
+  sessionId: string;
+  userId: string;
+  deviceType: string; // "mobile" | "tablet" | "desktop"
+  browser: string; // extracted from user agent
 }
 
-/** =======Pipeline Configuration========= */
+/** Dead letter table for failed events */
+export const deadLetterTable = new OlapTable<DeadLetterModel>(
+  "PageViewDeadLetter",
+  { orderByFields: ["failedAt"] },
+);
 
-export const deadLetterTable = new OlapTable<DeadLetterModel>("FooDeadLetter", {
-  orderByFields: ["failedAt"],
-});
-
-/** Raw data ingestion */
-export const FooPipeline = new IngestPipeline<Foo>("Foo", {
-  table: false, // No table; only stream raw records
-  stream: true, // Buffer ingested records
-  ingestApi: true, // POST /ingest/Foo
-  deadLetterQueue: {
-    destination: deadLetterTable,
+/** Raw page view ingestion - no table, just stream to transform */
+export const RawPageViewPipeline = new IngestPipeline<RawPageView>(
+  "RawPageView",
+  {
+    table: false,
+    stream: true,
+    ingestApi: true, // POST /ingest/RawPageView
+    deadLetterQueue: { destination: deadLetterTable },
   },
-});
+);
 
-/** Buffering and storing processed records (@see transforms.ts for transformation logic) */
-export const BarPipeline = new IngestPipeline<Bar>("Bar", {
-  table: true, // Persist in ClickHouse table "Bar"
-  stream: true, // Buffer processed records
-  ingestApi: false, // No API; only derive from processed Foo records
+/** Enriched page view - stored in ClickHouse, ordered for fast queries */
+export const PageViewPipeline = new IngestPipeline<PageView>("PageView", {
+  table: { orderByFields: ["domain", "path", "viewedAt"] },
+  stream: true,
+  ingestApi: false, // derived from RawPageView transform only
 });

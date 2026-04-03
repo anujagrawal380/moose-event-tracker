@@ -1,30 +1,60 @@
 import typia from "typia";
-import { MaterializedView, View, sql } from "@514labs/moose-lib";
-import { BarPipeline } from "../ingest/models";
+import { MaterializedView, sql } from "@514labs/moose-lib";
+import { PageViewPipeline } from "../ingest/models";
 
-interface BarAggregated {
-  dayOfMonth: number & typia.tags.Type<"int64">;
-  totalRows: number & typia.tags.Type<"int64">;
-  rowsWithText: number & typia.tags.Type<"int64">;
-  totalTextLength: number & typia.tags.Type<"int64">;
-  maxTextLength: number & typia.tags.Type<"int64">;
+/** Daily page view stats aggregated by path */
+interface DailyPageStats {
+  viewDate: string;
+  path: string;
+  domain: string;
+  totalViews: number & typia.tags.Type<"int64">;
+  uniqueSessions: number & typia.tags.Type<"int64">;
+  uniqueUsers: number & typia.tags.Type<"int64">;
+  mobileViews: number & typia.tags.Type<"int64">;
+  desktopViews: number & typia.tags.Type<"int64">;
 }
 
-const barTable = BarPipeline.table!;
-const barColumns = barTable.columns;
+const pvTable = PageViewPipeline.table!;
+const cols = pvTable.columns;
 
-export const BarAggregatedMV = new MaterializedView<BarAggregated>({
-  tableName: "BarAggregated",
-  materializedViewName: "BarAggregated_MV",
-  orderByFields: ["dayOfMonth"],
+export const DailyPageStatsMV = new MaterializedView<DailyPageStats>({
+  tableName: "DailyPageStats",
+  materializedViewName: "DailyPageStats_MV",
+  orderByFields: ["viewDate", "domain", "path"],
   selectStatement: sql.statement`SELECT
-    toDayOfMonth(${barColumns.utcTimestamp}) as dayOfMonth,
-    count(${barColumns.primaryKey}) as totalRows,
-    countIf(${barColumns.hasText}) as rowsWithText,
-    sum(${barColumns.textLength}) as totalTextLength,
-    max(${barColumns.textLength}) as maxTextLength
-  FROM ${barTable}
-  GROUP BY toDayOfMonth(utcTimestamp)
+    toDate(${cols.viewedAt}) as viewDate,
+    ${cols.path} as path,
+    ${cols.domain} as domain,
+    count() as totalViews,
+    uniqExact(${cols.sessionId}) as uniqueSessions,
+    uniqExact(${cols.userId}) as uniqueUsers,
+    countIf(${cols.deviceType} = 'mobile') as mobileViews,
+    countIf(${cols.deviceType} = 'desktop') as desktopViews
+  FROM ${pvTable}
+  GROUP BY viewDate, path, domain
   `,
-  selectTables: [barTable],
+  selectTables: [pvTable],
+});
+
+/** Referrer breakdown aggregation */
+interface ReferrerStats {
+  domain: string;
+  referrer: string;
+  totalViews: number & typia.tags.Type<"int64">;
+  uniqueSessions: number & typia.tags.Type<"int64">;
+}
+
+export const ReferrerStatsMV = new MaterializedView<ReferrerStats>({
+  tableName: "ReferrerStats",
+  materializedViewName: "ReferrerStats_MV",
+  orderByFields: ["domain", "referrer"],
+  selectStatement: sql.statement`SELECT
+    ${cols.domain} as domain,
+    ${cols.referrer} as referrer,
+    count() as totalViews,
+    uniqExact(${cols.sessionId}) as uniqueSessions
+  FROM ${pvTable}
+  GROUP BY domain, referrer
+  `,
+  selectTables: [pvTable],
 });
