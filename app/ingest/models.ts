@@ -58,7 +58,7 @@ export const RawPageViewPipeline = new IngestPipeline<RawPageView>(
 
 /** Enriched page view - stored in ClickHouse, ordered for fast queries */
 export const PageViewPipeline = new IngestPipeline<PageView>("PageView", {
-  table: { orderByFields: ["domain", "path", "viewedAt"] },
+  table: { orderByFields: ["eventId", "domain", "path", "viewedAt"] },
   stream: true,
   ingestApi: false, // derived from RawPageView transform only
 });
